@@ -1,9 +1,9 @@
 const { Resend } = require("resend");
 
 const resend   = new Resend(process.env.RESEND_API_KEY);
-const APP_NAME = "Gopo";
-const COMPANY_URL      = "https://www.hellobj.me";
-const COMPANY_LOGO_URL = "https://www.hellobj.me/logo.png";
+const APP_NAME = "FaceDeliver";
+const COMPANY_URL      = "https://facedeliver.shop";
+const COMPANY_LOGO_URL = "https://facedeliver.shop/logo.webp";
 
 const blockedSenderDomains = new Set([
   "gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com",
@@ -126,7 +126,7 @@ const emailShell = (bodyHtml, preheader = "") => `<!DOCTYPE html>
                            alt="${APP_NAME}"
                            width="36"
                            style="display:inline-block;border:0;vertical-align:middle;max-width:36px;"
-                           onerror="this.parentElement.innerHTML='<span style=&quot;font-size:22px;font-weight:900;color:#09090b;line-height:52px;&quot;>G</span>'" />
+                           onerror="this.parentElement.innerHTML='<span style=&quot;font-size:22px;font-weight:900;color:#09090b;line-height:52px;&quot;>F</span>'" />
                     </a>
                   </td>
                 </tr>
@@ -314,12 +314,12 @@ async function sendGuestOnboardingEmail(to, guestName, eventCode, eventName) {
         </td>
       </tr>
     </table>
-  `, `Welcome to ${eventName || eventCode || "your event"} — your Gopo gallery is reserved.`);
+  `, `Welcome to ${eventName || eventCode || "your event"} — your FaceDeliver gallery is reserved.`);
 
   const text = [
     `Hi ${guestName},`,
     "",
-    `You're registered for ${eventName || eventCode || "your event"} — welcome to Gopo.`,
+    `You're registered for ${eventName || eventCode || "your event"} — welcome to FaceDeliver.`,
     "",
     "Here's how it works:",
     "  01. The photographer captures every moment at the event.",
@@ -331,7 +331,7 @@ async function sendGuestOnboardingEmail(to, guestName, eventCode, eventName) {
     "",
     "Your selfie and face data are permanently deleted 10 days after the event.",
     "",
-    `Gopo — ${COMPANY_URL}`,
+    `FaceDeliver — ${COMPANY_URL}`,
   ].join("\n");
 
   return sendEmail({
@@ -442,7 +442,7 @@ async function sendPhotoReadyEmail(to, guestName, loginUrl, { eventName, matchCo
     "",
     "Download soon — photos are permanently deleted 10 days after the event.",
     "",
-    `Gopo — ${COMPANY_URL}`,
+    `FaceDeliver — ${COMPANY_URL}`,
   ].join("\n");
 
   return sendEmail({
@@ -541,7 +541,7 @@ async function sendPhotosUploadedEmail(to, guestName, eventCode, eventName) {
     `Gallery login: ${galleryUrl}`,
     `Signed in as: ${to}`,
     "",
-    `Gopo — ${COMPANY_URL}`,
+    `FaceDeliver — ${COMPANY_URL}`,
   ].join("\n");
 
   return sendEmail({
@@ -566,7 +566,7 @@ async function sendContactNotification({ name, email, phone, eventType, expected
 
   const bodyHtml = `
     <h2 style="margin:0 0 6px;font-size:24px;font-weight:800;color:#09090b;letter-spacing:-0.5px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">New Enquiry</h2>
-    <p style="margin:0 0 32px;font-size:14px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">Someone submitted the contact form on the Gopo website.</p>
+    <p style="margin:0 0 32px;font-size:14px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">Someone submitted the contact form on the FaceDeliver website.</p>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
       ${row("Name", name)}
       ${row("Email", email)}
@@ -580,7 +580,7 @@ async function sendContactNotification({ name, email, phone, eventType, expected
     </p>`;
 
   const text = [
-    "New Contact Enquiry — Gopo",
+    "New Contact Enquiry — FaceDeliver",
     "",
     `Name: ${name}`,
     `Email: ${email}`,
@@ -594,7 +594,7 @@ async function sendContactNotification({ name, email, phone, eventType, expected
     to: notifyTo,
     replyTo: email,
     subject: `New enquiry from ${name}`,
-    html: emailShell(bodyHtml, `${name} sent an enquiry via the Gopo contact form.`),
+    html: emailShell(bodyHtml, `${name} sent an enquiry via the FaceDeliver contact form.`),
     text,
   });
 }
@@ -611,12 +611,12 @@ async function sendContactConfirmation({ name, email }) {
     </h2>
 
     <p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
-      Thank you for reaching out to Gopo. Our team will review your enquiry and get back to you
+      Thank you for reaching out to FaceDeliver. Our team will review your enquiry and get back to you
       personally — usually within 24 hours.
     </p>
 
     <p style="margin:0 0 28px;font-size:15px;color:#475569;line-height:1.8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
-      In the meantime, feel free to explore how Gopo delivers AI-powered photo experiences for
+      In the meantime, feel free to explore how FaceDeliver delivers AI-powered photo experiences for
       weddings, corporate events, college fests, and more.
     </p>
 
@@ -631,12 +631,12 @@ async function sendContactConfirmation({ name, email }) {
   const text = [
     `Hi ${name},`,
     "",
-    "We received your message — thank you for reaching out to Gopo.",
+    "We received your message — thank you for reaching out to FaceDeliver.",
     "Our team will review your enquiry and get back to you within 24 hours.",
     "",
     `Learn more: ${buildAppUrl("/how-it-works")}`,
     "",
-    `Gopo — ${COMPANY_URL}`,
+    `FaceDeliver — ${COMPANY_URL}`,
   ].join("\n");
 
   return sendEmail({

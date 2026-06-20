@@ -443,7 +443,7 @@ exports.downloadAllPhotosZip = async (req, res) => {
 };
 
 // ── GDPR / DPDP: right to erasure  (DELETE /api/guests/me) ──────────────────
-// Deletes every piece of personal data Gopo holds for the authenticated guest:
+// Deletes every piece of personal data FaceDeliver holds for the authenticated guest:
 //   • All selfie images from Cloudinary (every event they registered for)
 //   • All face-match records
 //   • All download-log records

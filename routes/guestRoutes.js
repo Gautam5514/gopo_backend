@@ -28,7 +28,7 @@ router.post("/photos/:photoId/download", authenticate, authorize("user"), downlo
 router.get("/photos/download-all", authenticate, authorize("user"), downloadAllPhotosZip);
 
 // GDPR / DPDP — right to erasure.
-// Any authenticated user may delete all personal data Gopo holds about them.
+// Any authenticated user may delete all personal data FaceDeliver holds about them.
 router.delete("/me", authenticate, authorize("user"), deleteMyData);
 
 module.exports = router;
