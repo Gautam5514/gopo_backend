@@ -7,6 +7,7 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "download-models": "node scripts/downloadModels.js",
+    "seed-test-admin": "node scripts/seedTestAdmin.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
