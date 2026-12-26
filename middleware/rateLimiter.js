@@ -36,6 +36,17 @@ const authLimiter = rateLimit({
   ),
 });
 
+// Google sign-in, counted per verified address because a venue shares one IP.
+// Also bounds guesses at the invite code.
+const googleLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  keyGenerator: (req) => req.google.email,
+  message: msg("Too many sign-in attempts. Please wait 15 minutes and try again."),
+});
+
 // ─── Tier 3 — Photo upload / heavy compute ────────────────────────────────────
 // Applied to POST /api/admin/upload-photos.
 // The frontend splits large uploads into 30-photo batches, so a single 300-photo
@@ -93,6 +104,7 @@ const guestRegistrationLimiter = rateLimit({
 module.exports = {
   globalLimiter,
   authLimiter,
+  googleLoginLimiter,
   uploadLimiter,
   paymentLimiter,
   guestRegistrationLimiter,

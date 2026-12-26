@@ -23,6 +23,7 @@
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
     "express-rate-limit": "^8.4.1",
+    "jose": "^6.3.1",
     "mongoose": "^9.2.1",
     "multer": "^2.1.0",
     "onnxruntime-node": "^1.25.1",
