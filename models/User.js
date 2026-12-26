@@ -18,6 +18,8 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    // Sessions issued before this moment are no longer accepted.
+    passwordChangedAt: Date,
     role: {
       type: String,
       enum: ["user", "admin"],

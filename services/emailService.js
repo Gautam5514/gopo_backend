@@ -647,7 +647,72 @@ async function sendContactConfirmation({ name, email }) {
   });
 }
 
+// ─── Sign-in code ─────────────────────────────────────────────────────────────
+
+const paragraph = (html) =>
+  `<p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">${html}</p>`;
+
+const headline = (html) =>
+  `<h1 style="margin:0 0 16px;font-size:28px;font-weight:800;color:#09090b;letter-spacing:-0.8px;line-height:1.2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">${html}</h1>`;
+
+const codeBox = (code) =>
+  `<p style="margin:24px 0;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;text-align:center;font-size:34px;font-weight:800;letter-spacing:10px;color:#09090b;font-family:Menlo,Consolas,monospace;">${code}</p>`;
+
+async function sendLoginCodeEmail(to, code) {
+  const html = emailShell(`
+    ${headline("Your sign-in code")}
+    ${paragraph("Enter this code to open your gallery. It works once and expires in 10 minutes.")}
+    ${codeBox(code)}
+    ${paragraph("If you did not ask for this, ignore this email. Nobody can sign in without the code.")}
+  `, `${code} is your ${APP_NAME} sign-in code.`);
+
+  return sendEmail({
+    to,
+    subject: `${code} is your ${APP_NAME} sign-in code`,
+    html,
+    text: `Your ${APP_NAME} sign-in code is ${code}. It works once and expires in 10 minutes.\n\nIf you did not ask for this, ignore this email.`,
+  });
+}
+
+// ─── Password reset ───────────────────────────────────────────────────────────
+
+async function sendPasswordResetEmail(to, code) {
+  const html = emailShell(`
+    ${headline("Reset your password")}
+    ${paragraph("Enter this code to choose a new password. It works once and expires in 10 minutes.")}
+    ${codeBox(code)}
+    ${paragraph("If you did not ask for this, ignore this email. Your password stays the same.")}
+  `, `${code} is your ${APP_NAME} password reset code.`);
+
+  return sendEmail({
+    to,
+    subject: `${code} is your ${APP_NAME} password reset code`,
+    html,
+    text: `Your ${APP_NAME} password reset code is ${code}. It works once and expires in 10 minutes.\n\nIf you did not ask for this, ignore this email. Your password stays the same.`,
+  });
+}
+
+async function sendPasswordChangedEmail(to, name) {
+  const resetUrl = buildAppUrl("/forgot-password");
+  const html = emailShell(`
+    ${headline("Your password was changed")}
+    ${paragraph(`Hi ${esc(name)}, the password for your organiser account was just changed. Other devices have been signed out.`)}
+    ${paragraph("If this was not you, reset your password now.")}
+    ${ctaButton(resetUrl, "Reset my password")}
+  `, "If this was not you, reset your password now.");
+
+  return sendEmail({
+    to,
+    subject: `Your ${APP_NAME} password was changed`,
+    html,
+    text: `Hi ${name},\n\nThe password for your organiser account was just changed. Other devices have been signed out.\n\nIf this was not you, reset your password now:\n${resetUrl}`,
+  });
+}
+
 module.exports = {
+  sendLoginCodeEmail,
+  sendPasswordResetEmail,
+  sendPasswordChangedEmail,
   buildAppUrl,
   buildGuestLoginUrl,
   sendEmail,

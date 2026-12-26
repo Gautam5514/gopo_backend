@@ -1,15 +1,25 @@
-const crypto = require("crypto");
 const User = require("../models/User");
 const Guest = require("../models/Guest");
 const cloudinaryService = require("../services/cloudinaryService");
+const { issueCode, consumeCode } = require("../services/loginCodeService");
+const { sendLoginCodeEmail, sendPasswordResetEmail, sendPasswordChangedEmail } = require("../services/emailService");
 const { verifyGoogleToken } = require("../services/googleIdentityService");
 const { signToken } = require("../middleware/auth");
 const { hashPassword, verifyPassword } = require("../utils/passwordUtils");
 
 const normalizeEmail = (email) => String(email || "").trim().toLowerCase();
+const isEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 // Not a valid salt:hash pair, so password login can never succeed for it.
 const NO_PASSWORD = "no-password";
+
+const hasPassword = (user) => String(user.passwordHash || "").includes(":");
+
+const passwordProblem = (password) => {
+  if (password.length < 8) return "Password must be at least 8 characters";
+  if (password.length > 200) return "Password must be at most 200 characters";
+  return null;
+};
 
 const isValidInviteCode = (code) =>
   (process.env.ADMIN_INVITE_CODE || "")
@@ -33,41 +43,29 @@ const buildAuthResponse = (user) => {
       email: user.email,
       role: user.role,
       profileImageUrl: user.profileImageUrl || "",
+      hasPassword: hasPassword(user),
     },
   };
 };
 
 exports.signup = async (req, res) => {
   try {
-    const { name, email, password, inviteCode } = req.body;
-    const normalizedEmail = normalizeEmail(email);
+    const name = String(req.body.name || "").trim();
+    const normalizedEmail = normalizeEmail(req.body.email);
+    const password = String(req.body.password || "");
     if (!name || !normalizedEmail || !password) {
       return res.status(400).json({ error: "Name, email, and password are required" });
     }
-    if (password.length < 8) {
-      return res.status(400).json({ error: "Password must be at least 8 characters" });
+    if (!isEmail(normalizedEmail)) {
+      return res.status(400).json({ error: "Please enter a valid email address" });
     }
+    const problem = passwordProblem(password);
+    if (problem) return res.status(400).json({ error: problem });
 
-    // Role is never accepted from the client — determined solely by invite code
-    let requestedRole = "user";
-    const rawInviteCode = String(inviteCode || "").trim();
-
-    if (rawInviteCode.length > 200) {
-      return res.status(400).json({ error: "Invalid invite code" });
-    }
-
-    if (rawInviteCode) {
-      const validCodes = (process.env.ADMIN_INVITE_CODE || "")
-        .split(",")
-        .map((c) => c.trim())
-        .filter(Boolean);
-
-      // Treat missing env config the same as a wrong code — no information leak
-      if (!validCodes.length || !validCodes.includes(rawInviteCode)) {
-        return res.status(403).json({ error: "Invalid invite code" });
-      }
-
-      requestedRole = "admin";
+    // Sign-up is for organisers only. Guests sign in with an emailed code; a
+    // password account under a guest's address would open that guest's photos.
+    if (!isValidInviteCode(req.body.inviteCode)) {
+      return res.status(403).json({ error: "Invalid invite code" });
     }
 
     const existing = await User.findOne({ email: normalizedEmail });
@@ -76,10 +74,10 @@ exports.signup = async (req, res) => {
     }
 
     const user = await User.create({
-      name: String(name).trim(),
+      name,
       email: normalizedEmail,
-      passwordHash: hashPassword(password),
-      role: requestedRole,
+      passwordHash: await hashPassword(password),
+      role: "admin",
     });
 
     return res.status(201).json({
@@ -88,6 +86,9 @@ exports.signup = async (req, res) => {
       ...buildAuthResponse(user),
     });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ error: "User already exists with this email" });
+    }
     console.error("Signup error:", error);
     return res.status(500).json({ error: "Failed to create account" });
   }
@@ -102,8 +103,12 @@ exports.login = async (req, res) => {
     }
 
     const user = await User.findOne({ email });
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
       return res.status(401).json({ error: "Invalid email or password" });
+    }
+    // Password accounts never proved that they own the email address.
+    if (user.role !== "admin") {
+      return res.status(403).json({ error: "Guests sign in with the code we email. Use guest login." });
     }
 
     return res.json({
@@ -117,40 +122,32 @@ exports.login = async (req, res) => {
   }
 };
 
-exports.guestLogin = async (req, res) => {
+// Guests have no password. They prove the email is theirs by entering a code
+// sent to it: without that, knowing someone's address would open their photos.
+exports.requestGuestCode = async (req, res) => {
   try {
     const email = normalizeEmail(req.body.email);
     if (!email) {
       return res.status(400).json({ error: "Email is required" });
     }
 
-    const guest = await Guest.findOne({ email });
-    if (!guest) {
-      return res.status(404).json({ error: "Guest not found. Please register first." });
+    if (await Guest.exists({ email })) {
+      const code = await issueCode(email);
+      if (code) {
+        sendLoginCodeEmail(email, code).catch((error) =>
+          console.error("Sign-in code email failed:", error.message)
+        );
+      }
     }
 
-    let user = await User.findOne({ email });
-    if (user && user.role !== "user") {
-      return res.status(403).json({ error: "Use admin login for this account" });
-    }
-
-    if (!user) {
-      user = await User.create({
-        name: guest.name || "Guest",
-        email,
-        passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
-        role: "user",
-      });
-    }
-
+    // The same answer either way, so this cannot reveal who attended an event.
     return res.json({
       success: true,
-      message: "Guest login successful",
-      ...buildAuthResponse(user),
+      message: "If this email is registered, a 6-digit code is on its way. Check spam too.",
     });
   } catch (error) {
-    console.error("Guest login error:", error);
-    return res.status(500).json({ error: "Failed to login guest" });
+    console.error("Guest code request error:", error);
+    return res.status(500).json({ error: "Could not send a code. Please try again." });
   }
 };
 
@@ -175,6 +172,38 @@ const openGuestAccount = async (email) => {
     return { status: 403, error: "Use admin login for this account" };
   }
   return { user };
+};
+
+exports.guestLogin = async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body.email);
+    const code = String(req.body.code || "").trim();
+    if (!email) {
+      return res.status(400).json({ error: "Email is required" });
+    }
+    // Version 1.0.1 of the app cannot ask for a code. Remove this branch once the
+    // new version is out: until then an address alone opens a gallery.
+    const isOldApp = req.body.code === undefined;
+    if (!isOldApp && !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: "Enter the 6-digit code we emailed you." });
+    }
+
+    if (!isOldApp && !(await consumeCode(email, code))) {
+      return res.status(400).json({ error: "That code is wrong or has expired. Request a new one." });
+    }
+
+    const { user, status, error } = await openGuestAccount(email);
+    if (error) return res.status(status).json({ error });
+
+    return res.json({
+      success: true,
+      message: "Guest login successful",
+      ...buildAuthResponse(user),
+    });
+  } catch (error) {
+    console.error("Guest login error:", error);
+    return res.status(500).json({ error: "Failed to login guest" });
+  }
 };
 
 /** Runs before the rate limiter, which counts attempts per verified address. */
@@ -249,11 +278,110 @@ exports.googleLogin = async (req, res) => {
   }
 };
 
+// Organisers only: guests have no password to forget.
+const resetKey = (email) => `reset:${email}`;
+
+const sendResetCode = async (email) => {
+  if (!(await User.exists({ email, role: "admin" }))) return;
+  const code = await issueCode(resetKey(email));
+  if (code) await sendPasswordResetEmail(email, code);
+};
+
+exports.forgotPassword = (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  if (!isEmail(email)) {
+    return res.status(400).json({ error: "Please enter a valid email address" });
+  }
+
+  // Not awaited: neither the answer nor its timing may reveal who has an account.
+  sendResetCode(email).catch((error) => console.error("Password reset email failed:", error.message));
+  return res.json({
+    success: true,
+    message: "If an organiser account uses this email, a 6-digit code is on its way. Check spam too.",
+  });
+};
+
+/** Saves a new password and signs out every other device (see authenticate). */
+const setPassword = async (user, password) => {
+  user.passwordHash = await hashPassword(password);
+  user.passwordChangedAt = new Date();
+  await user.save();
+  sendPasswordChangedEmail(user.email, user.name).catch((error) =>
+    console.error("Password change notice failed:", error.message)
+  );
+};
+
+exports.resetPassword = async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body.email);
+    const code = String(req.body.code || "").trim();
+    const password = String(req.body.password || "");
+    if (!email) return res.status(400).json({ error: "Email is required" });
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: "Enter the 6-digit code we emailed you." });
+    }
+    // Checked first, so a weak password does not use up the code.
+    const problem = passwordProblem(password);
+    if (problem) return res.status(400).json({ error: problem });
+
+    const user = (await consumeCode(resetKey(email), code)) && (await User.findOne({ email, role: "admin" }));
+    if (!user) {
+      return res.status(400).json({ error: "That code is wrong or has expired. Request a new one." });
+    }
+    await setPassword(user, password);
+
+    return res.json({
+      success: true,
+      message: "Your password has been reset",
+      ...buildAuthResponse(user),
+    });
+  } catch (error) {
+    console.error("Password reset error:", error);
+    return res.status(500).json({ error: "Could not reset your password. Please try again." });
+  }
+};
+
+exports.changePassword = async (req, res) => {
+  try {
+    const currentPassword = String(req.body.currentPassword || "");
+    const newPassword = String(req.body.newPassword || "");
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    if (!hasPassword(user)) {
+      return res.status(400).json({ error: "This account has no password yet. Use “Forgot password” to set one." });
+    }
+    // Not 401: the session is fine, and clients sign out on 401.
+    if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+      return res.status(400).json({ error: "Your current password is not correct" });
+    }
+    const problem = passwordProblem(newPassword);
+    if (problem) return res.status(400).json({ error: problem });
+    if (newPassword === currentPassword) {
+      return res.status(400).json({ error: "Choose a password different from your current one" });
+    }
+    await setPassword(user, newPassword);
+
+    return res.json({
+      success: true,
+      message: "Password changed. Other devices have been signed out.",
+      ...buildAuthResponse(user),
+    });
+  } catch (error) {
+    console.error("Password change error:", error);
+    return res.status(500).json({ error: "Could not change your password. Please try again." });
+  }
+};
+
 exports.me = async (req, res) => {
   try {
-    const user = await User.findById(req.user.userId).select("_id name email role profileImageUrl");
+    const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ error: "User not found" });
-    return res.json({ success: true, user });
+    const { _id, name, email, role, profileImageUrl } = user;
+    return res.json({
+      success: true,
+      user: { _id, name, email, role, profileImageUrl, hasPassword: hasPassword(user) },
+    });
   } catch (error) {
     return res.status(500).json({ error: "Failed to fetch user profile" });
   }

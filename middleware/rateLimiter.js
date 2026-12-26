@@ -1,4 +1,4 @@
-const { rateLimit } = require("express-rate-limit");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 
 // Matches the { error: "..." } shape used by every controller in this codebase.
 const msg = (text) => ({ error: text });
@@ -22,19 +22,32 @@ const globalLimiter = rateLimit({
 // ─── Tier 2 — Authentication ──────────────────────────────────────────────────
 // Applied to every endpoint where a credential or invite code is submitted:
 // admin login, admin signup, guest login, and superadmin login.
-// 10 attempts / 15 min stops brute-force and credential-stuffing attacks while
-// giving a genuine user who forgot their password enough retries to recover.
-// The counter is shared across all auth endpoints for the same IP — 10 login
-// attempts + 10 signup attempts does not give 20 total, just 10 combined.
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: msg(
-    "Too many authentication attempts. Please wait 15 minutes before trying again."
-  ),
-});
+// The website reaches this API through one IP address, so attempts are counted per
+// account; the per-IP limit is only a ceiling on one address trying many accounts.
+const emailKey = (req) => String(req.body?.email || "").trim().toLowerCase().slice(0, 254);
+const perKey = (limit, keyGenerator, message) =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator,
+    message: msg(message),
+  });
+
+const AUTH_MESSAGE = "Too many authentication attempts. Please wait 15 minutes before trying again.";
+const authLimiter = [
+  perKey(10, (req) => `${ipKeyGenerator(req.ip)}:${emailKey(req)}`, AUTH_MESSAGE),
+  perKey(300, (req) => ipKeyGenerator(req.ip), AUTH_MESSAGE),
+];
+
+// Emailed codes, counted per address because a venue, and the whole website,
+// share one IP. Each code also allows only five guesses.
+const codeRequestLimiter = perKey(6, emailKey, "Too many codes requested. Please wait 15 minutes and try again.");
+const codeVerifyLimiter = perKey(20, emailKey, "Too many attempts. Please wait 15 minutes and try again.");
+
+// Guesses at the current password from a signed-in device.
+const passwordLimiter = perKey(10, (req) => req.user.userId, "Too many attempts. Please wait 15 minutes and try again.");
 
 // Google sign-in, counted per verified address because a venue shares one IP.
 // Also bounds guesses at the invite code.
@@ -104,6 +117,9 @@ const guestRegistrationLimiter = rateLimit({
 module.exports = {
   globalLimiter,
   authLimiter,
+  codeRequestLimiter,
+  codeVerifyLimiter,
+  passwordLimiter,
   googleLoginLimiter,
   uploadLimiter,
   paymentLimiter,
