@@ -12,6 +12,12 @@ const { createRazorpayOrder, getRazorpayConfig } = require("../config/razorpay")
 const buildRazorpaySignature = ({ orderId, paymentId, secret }) =>
   crypto.createHmac("sha256", secret).update(`${orderId}|${paymentId}`).digest("hex");
 
+const signaturesMatch = (expected, actual) => {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(actual || ""));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
 const buildReceipt = (adminId) => {
   const compactAdminId = String(adminId || "").slice(-8);
   const compactTime = Date.now().toString(36);
@@ -157,11 +163,8 @@ exports.verifyPayment = async (req, res) => {
 
     const { keySecret } = getRazorpayConfig();
     const expectedSignature = buildRazorpaySignature({ orderId, paymentId, secret: keySecret });
-    if (expectedSignature !== signature) {
-      await Payment.findOneAndUpdate(
-        { orderId },
-        { $set: { paymentId, signature, status: "failed" } }
-      );
+    if (!signaturesMatch(expectedSignature, signature)) {
+      // Record nothing: anyone can send this, for anyone's order.
       return res.status(400).json({ error: "Invalid payment signature" });
     }
 
@@ -214,8 +217,8 @@ exports.handleWebhook = async (req, res) => {
       return res.status(500).json({ error: "RAZORPAY_WEBHOOK_SECRET is not configured" });
     }
 
-    const expectedSignature = crypto.createHmac("sha256", webhookSecret).update(payloadText).digest("hex");
-    if (expectedSignature !== signature) {
+    const expectedSignature = crypto.createHmac("sha256", webhookSecret).update(payloadBuffer).digest("hex");
+    if (!signaturesMatch(expectedSignature, signature)) {
       return res.status(400).json({ error: "Invalid webhook signature" });
     }
 

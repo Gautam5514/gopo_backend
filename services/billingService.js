@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const SubscriptionPlan = require("../models/SubscriptionPlan");
 const AdminSubscription = require("../models/AdminSubscription");
 const AdminUploadUsage = require("../models/AdminUploadUsage");
@@ -86,101 +87,122 @@ const getCurrentSubscription = async (adminId) => {
   subscription = await expireSubscriptionIfNeeded(subscription);
   if (!subscription || subscription.status !== "active") return null;
 
-  let usage = await AdminUploadUsage.findOne({ subscriptionId: subscription._id });
-  if (!usage) {
-    usage = await AdminUploadUsage.create({
-      adminId,
-      subscriptionId: subscription._id,
-      usedUploads: 0,
-      resetDate: subscription.currentPeriodEnd || null,
-    });
-  }
+  const usage = await upsert(() =>
+    AdminUploadUsage.findOneAndUpdate(
+      { subscriptionId: subscription._id },
+      { $setOnInsert: { adminId, usedUploads: 0, resetDate: subscription.currentPeriodEnd || null } },
+      { upsert: true, returnDocument: "after" }
+    )
+  );
 
   return { subscription, usage };
 };
 
-const assertUploadAllowed = async (adminId, uploadCount) => {
+const paymentRequired = (message) => Object.assign(new Error(message), { statusCode: 402 });
+
+/**
+ * Take `count` uploads from the current plan, or throw 402. The check and the
+ * increment are one database operation, so parallel batches cannot exceed it.
+ */
+const reserveUploads = async (adminId, count) => {
   const current = await getCurrentSubscription(adminId);
-  if (!current) {
-    const error = new Error("Active plan required before uploading photos.");
-    error.statusCode = 402;
-    throw error;
-  }
+  if (!current) throw paymentRequired("Active plan required before uploading photos.");
 
-  const remainingUploads = Math.max(0, current.subscription.uploadLimit - current.usage.usedUploads);
-  if (uploadCount > remainingUploads) {
-    const error = new Error(`Upload limit exceeded. Remaining uploads: ${remainingUploads}.`);
-    error.statusCode = 402;
-    throw error;
+  const { subscription } = current;
+  const usage = await AdminUploadUsage.findOneAndUpdate(
+    { subscriptionId: subscription._id, usedUploads: { $lte: subscription.uploadLimit - count } },
+    { $inc: { usedUploads: count } },
+    { returnDocument: "after" }
+  );
+  if (!usage) {
+    const { usedUploads } = await AdminUploadUsage.findOne({ subscriptionId: subscription._id });
+    throw paymentRequired(
+      `Upload limit exceeded. Remaining uploads: ${Math.max(0, subscription.uploadLimit - usedUploads)}.`
+    );
   }
-
   return {
-    ...current,
-    remainingUploads,
+    subscriptionId: subscription._id,
+    usedUploads: usage.usedUploads,
+    remainingUploads: subscription.uploadLimit - usage.usedUploads,
   };
 };
 
-const incrementUsage = async (adminId, subscriptionId, uploadCount) => {
-  if (!uploadCount) return null;
+/** Give back a reservation whose photos could not be stored. */
+const releaseUploads = (subscriptionId, count) =>
+  AdminUploadUsage.updateOne({ subscriptionId }, { $inc: { usedUploads: -count } });
 
-  return AdminUploadUsage.findOneAndUpdate(
-    { adminId, subscriptionId },
-    {
-      $inc: { usedUploads: uploadCount },
-      $setOnInsert: { resetDate: null },
-    },
-    { upsert: true, returnDocument: "after" }
-  );
-};
+// Two parallel upserts of the same document: one loses with E11000, and then
+// finds the document in place.
+const upsert = (operation) =>
+  operation().catch((error) => {
+    if (error.code === 11000) return operation();
+    throw error;
+  });
 
+/**
+ * Activate the plan bought with an order. The browser and Razorpay's webhook
+ * both report the same payment, possibly together or more than once, so this
+ * must have its effect exactly once: the order is tied to one subscription id
+ * first, and every later step can be repeated safely.
+ */
 const activatePlanForPayment = async ({ adminId, plan, orderId, paymentId, signature, rawWebhookData = null }) => {
+  await Payment.updateOne(
+    { orderId, subscriptionId: null },
+    { $set: { subscriptionId: new mongoose.Types.ObjectId() } }
+  );
+  const payment = await Payment.findOne({ orderId }).lean();
+  const _id = payment.subscriptionId;
+
+  if (payment.status === "paid") {
+    const existing = await AdminSubscription.findById(_id).populate("planId");
+    if (existing) return existing;
+  }
+
   const now = new Date();
   const currentPeriodEnd = addBillingPeriod(now, plan.billingCycle);
 
+  const subscription = await upsert(() =>
+    AdminSubscription.findOneAndUpdate(
+      { _id },
+      {
+        $setOnInsert: {
+          adminId,
+          planId: plan._id,
+          razorpayOrderId: orderId,
+          razorpayPaymentId: paymentId,
+          status: "active",
+          currentPeriodStart: now,
+          currentPeriodEnd,
+          uploadLimit: plan.uploadLimit,
+        },
+      },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
+    )
+  );
+
+  await upsert(() =>
+    AdminUploadUsage.updateOne(
+      { subscriptionId: _id },
+      { $setOnInsert: { adminId, usedUploads: 0, resetDate: subscription.currentPeriodEnd } },
+      { upsert: true }
+    )
+  );
+
   await AdminSubscription.updateMany(
-    { adminId, status: { $in: ["active", "pending"] } },
+    { adminId, _id: { $ne: _id }, status: { $in: ["active", "pending"] }, createdAt: { $lte: subscription.createdAt } },
     { $set: { status: "replaced", currentPeriodEnd: now } }
   );
 
-  const subscription = await AdminSubscription.create({
-    adminId,
-    planId: plan._id,
-    razorpayOrderId: orderId,
-    razorpayPaymentId: paymentId,
-    status: "active",
-    currentPeriodStart: now,
-    currentPeriodEnd,
-    uploadLimit: plan.uploadLimit,
-  });
-
-  await AdminUploadUsage.findOneAndUpdate(
-    { subscriptionId: subscription._id },
-    {
-      $set: {
-        adminId,
-        resetDate: currentPeriodEnd,
-        usedUploads: 0,
-      },
-    },
-    { upsert: true, returnDocument: "after" }
-  );
-
-  await Payment.findOneAndUpdate(
+  await Payment.updateOne(
     { orderId },
     {
       $set: {
-        adminId,
-        planId: plan._id,
-        subscriptionId: subscription._id,
         paymentId,
-        signature,
-        amount: plan.amount,
-        currency: plan.currency,
         status: "paid",
-        rawWebhookData,
+        ...(signature ? { signature } : {}),
+        ...(rawWebhookData ? { rawWebhookData } : {}),
       },
-    },
-    { returnDocument: "after" }
+    }
   );
 
   return subscription.populate("planId");
@@ -192,7 +214,7 @@ module.exports = {
   getActivePlans,
   getPlanByCode,
   getCurrentSubscription,
-  assertUploadAllowed,
-  incrementUsage,
+  reserveUploads,
+  releaseUploads,
   activatePlanForPayment,
 };

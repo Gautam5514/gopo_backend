@@ -16,6 +16,9 @@ async function submitContact(req, res) {
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: "Please provide a valid email address." });
   }
+  if (String(message).length > 5000 || String(name).length > 200) {
+    return res.status(400).json({ error: "Your message is too long." });
+  }
   if (String(message).trim().length < 10) {
     return res.status(400).json({ error: "Message must be at least 10 characters." });
   }
@@ -29,14 +32,17 @@ async function submitContact(req, res) {
     message: String(message).trim(),
   };
 
-  try {
-    // Fire both emails concurrently; don't let a failed confirmation block the notification
-    await Promise.allSettled([
-      sendContactNotification(data),
-      sendContactConfirmation(data),
-    ]);
-  } catch {
-    // Email errors are non-fatal — log server-side but still confirm to user
+  const [notification, confirmation] = await Promise.allSettled([
+    sendContactNotification(data),
+    sendContactConfirmation(data),
+  ]);
+  if (confirmation.status === "rejected") {
+    console.error("Contact confirmation email failed:", confirmation.reason?.message);
+  }
+  if (notification.status === "rejected") {
+    // Nobody would ever see this enquiry, so do not claim it was received.
+    console.error("Contact notification email failed:", notification.reason?.message);
+    return res.status(502).json({ error: "We could not send your enquiry right now. Please try again shortly." });
   }
 
   return res.status(200).json({ ok: true, message: "Your enquiry has been received. We'll be in touch soon." });

@@ -29,7 +29,7 @@ Admin creates event
 -> guest enters name + email + selfie
 -> frontend sends multipart form data to /api/guests/register
 -> backend extracts face descriptor from selfie
--> backend uploads selfie to Cloudinary
+-> backend uploads selfie to Cloudflare R2
 -> backend stores Guest record
 -> backend sends onboarding email
 -> guest is now eligible for matching
@@ -40,7 +40,7 @@ Admin creates event
 - `frontend/app/register/page.js`
 - `backend/controllers/guestController.js`
 - `backend/services/faceService.js`
-- `backend/services/cloudinaryService.js`
+- `backend/services/storageService.js`
 - `backend/services/emailService.js`
 
 ## 2. Admin Event Management Flow
@@ -86,7 +86,7 @@ Admin selects event photos
 -> backend validates active billing and remaining quota
 -> for each photo:
    -> detect all faces
-   -> upload image to Cloudinary
+   -> upload image to Cloudflare R2
    -> store Photo with descriptors
 -> if autoMatch = true:
    -> load event guests
@@ -157,7 +157,7 @@ Single photo:
 Guest requests photo
 -> backend validates photo belongs to guest through Match
 -> backend logs DownloadLog
--> backend returns Cloudinary URL
+-> backend returns Cloudflare R2 URL
 ```
 
 ZIP download:
@@ -165,7 +165,7 @@ ZIP download:
 ```text
 Guest requests all photos
 -> backend loads matched photos
--> backend fetches Cloudinary image binaries
+-> backend fetches Cloudflare R2 image binaries
 -> backend creates ZIP
 -> backend logs DownloadLog entries
 -> ZIP returned to browser
@@ -265,12 +265,12 @@ The backend starts a scheduler during server boot.
 Server starts
 -> cleanup scheduler starts
 -> old photos older than retention cutoff:
-   -> delete from Cloudinary
+   -> delete from Cloudflare R2
    -> delete Match records
    -> delete DownloadLog records
    -> delete Photo docs
 -> old guests older than cutoff:
-   -> delete selfie image from Cloudinary
+   -> delete selfie image from Cloudflare R2
    -> scrub selfieUrl, selfiePublicId, faceDescriptor
 -> delete stale DownloadLog records
 ```

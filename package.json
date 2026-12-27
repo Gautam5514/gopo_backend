@@ -7,31 +7,38 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "download-models": "node scripts/downloadModels.js",
+    "reembed-faces": "node scripts/reembedFaces.js",
+    "check-r2": "node scripts/checkR2.js",
+    "test-faces": "node scripts/testFaces.js",
     "seed-test-admin": "node scripts/seedTestAdmin.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/matching.test.js test/api.test.js test/r2.test.js"
   },
   "keywords": [],
   "author": "",
   "license": "MIT",
   "type": "commonjs",
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "dependencies": {
     "@sentry/node": "^10.50.0",
-    "adm-zip": "^0.5.16",
-    "bullmq": "^5.76.10",
     "cloudinary": "^2.9.0",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
     "express-rate-limit": "^8.4.1",
+    "jose": "^6.3.1",
     "mongoose": "^9.2.1",
     "multer": "^2.1.0",
-    "onnxruntime-node": "^1.25.1",
+    "onnxruntime-node": "^1.31.1",
     "razorpay": "^2.9.6",
     "resend": "^6.9.3",
-    "sharp": "^0.34.5",
-    "sib-api-v3-sdk": "^8.5.0"
+    "sharp": "^0.35.6",
+    "yazl": "^3.3.1"
   },
   "devDependencies": {
+    "adm-zip": "^0.6.1",
+    "aws4fetch": "^1.0.20",
     "nodemon": "^3.1.13"
   }
 }

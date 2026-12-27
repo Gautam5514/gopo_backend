@@ -13,7 +13,7 @@ const { verifyPassword } = require("../utils/passwordUtils");
   } else {
     console.log("User found:", user.email, "role:", user.role);
     console.log("passwordHash:", user.passwordHash);
-    console.log("verify 'Test@1234':", verifyPassword("Test@1234", user.passwordHash));
+    console.log("verify 'Test@1234':", await verifyPassword("Test@1234", user.passwordHash));
   }
   await mongoose.disconnect();
 })().catch((e) => {

@@ -20,3 +20,9 @@ dist/
 # Downloaded model binaries
 models/buffalo_l/*.onnx
 models/buffalo_l/_buffalo_l.zip
+
+# Face models (npm run download-models)
+models/face/
+
+# Photos and selfies waiting to be processed
+uploads/

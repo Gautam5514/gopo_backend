@@ -15,6 +15,7 @@ const photoSchema = new mongoose.Schema({
             }
         }
     ],
+    faceModel: String, // which model produced the descriptors (see faceService.FACE_MODEL)
     processed: {
         type: Boolean,
         default: false,
@@ -34,5 +35,8 @@ photoSchema.index({ eventId: 1, processed: 1 });
 // index it scans all photos for the event on every check (O(n) per call → O(n²)
 // total).  Also covers getEventById's pendingProcessing / failedPhotos counts.
 photoSchema.index({ eventId: 1, cloudinaryUrl: 1 });
+
+// cleanupService finds photos past the retention window across all events.
+photoSchema.index({ createdAt: 1 });
 
 module.exports = mongoose.model("Photo", photoSchema);

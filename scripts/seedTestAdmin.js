@@ -22,6 +22,7 @@ const PASSWORD = process.env.TEST_ADMIN_PASSWORD || "Test@1234";
 const NAME = process.env.TEST_ADMIN_NAME || "Test Admin";
 
 const run = async () => {
+  const passwordHash = await hashPassword(PASSWORD);
   await mongoose.connect(process.env.MONGO_URI);
 
   const user = await User.findOneAndUpdate(
@@ -30,7 +31,7 @@ const run = async () => {
       $set: {
         name: NAME,
         email: EMAIL,
-        passwordHash: hashPassword(PASSWORD),
+        passwordHash,
         role: "admin",
       },
     },

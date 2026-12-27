@@ -1,99 +1,151 @@
-const { rateLimit } = require("express-rate-limit");
+const fs = require("fs");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
+const { verifyToken } = require("./auth");
 
-// Matches the { error: "..." } shape used by every controller in this codebase.
-const msg = (text) => ({ error: text });
+// An IP address does not identify a person here. Everyone at a venue shares one
+// public IP, and every website visitor reaches this API through the Next.js
+// proxy's single IP. Limits that protect a person or an account are therefore
+// keyed by account or email; per-IP limits are only high ceilings against floods.
 
-// ─── Tier 1 — Global baseline ─────────────────────────────────────────────────
-// Applied to all /api/* routes in index.js.
-// 300 req / 15 min per IP is generous enough for normal admin + guest usage
-// (page loads, gallery scrolling, file metadata fetches) while blocking crawlers
-// and scripted enumeration attacks.
-// The Razorpay webhook path is explicitly skipped — Razorpay does not retry on
-// 429 responses, so rate-limiting it would silently drop payment confirmations.
-const globalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 300,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  skip: (req) => req.originalUrl.startsWith("/api/billing/webhook"),
-  message: msg("Too many requests. Please slow down and try again later."),
+const MINUTE = 60 * 1000;
+const WINDOW = 15 * MINUTE;
+const IP_CEILING = Number(process.env.RATE_LIMIT_PER_IP || 10_000);
+
+const ipKey    = (req) => ipKeyGenerator(req.ip);
+const emailKey = (req) => String(req.body?.email || "").trim().toLowerCase().slice(0, 254);
+
+const userKey = (req) => {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ")) return null;
+  try {
+    const { userId, email } = verifyToken(header.slice(7).trim());
+    return userId || email || null;
+  } catch {
+    return null;
+  }
+};
+
+const limiter = (message, options) =>
+  rateLimit({
+    windowMs: WINDOW,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: { error: message },
+    ...options,
+  });
+
+const isStatusPoll = (req) => req.originalUrl.startsWith("/api/guests/registrations/");
+
+// Baseline for /api/*: 300 requests per signed-in user, or the IP ceiling.
+// Razorpay does not retry on 429, so its webhook is never limited.
+const globalLimiter = limiter("Too many requests. Please slow down and try again later.", {
+  limit: (req) => (userKey(req) ? 300 : IP_CEILING),
+  keyGenerator: (req) => {
+    const user = userKey(req);
+    return user ? `user:${user}` : `ip:${ipKey(req)}`;
+  },
+  skip: (req) => req.originalUrl.startsWith("/api/billing/webhook") || isStatusPoll(req),
 });
 
-// ─── Tier 2 — Authentication ──────────────────────────────────────────────────
-// Applied to every endpoint where a credential or invite code is submitted:
-// admin login, admin signup, guest login, and superadmin login.
-// 10 attempts / 15 min stops brute-force and credential-stuffing attacks while
-// giving a genuine user who forgot their password enough retries to recover.
-// The counter is shared across all auth endpoints for the same IP — 10 login
-// attempts + 10 signup attempts does not give 20 total, just 10 combined.
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+// Password sign-in: 10 tries per account from one address, plus a cap on one
+// address trying many accounts.
+const authLimiter = [
+  limiter("Too many authentication attempts. Please wait 15 minutes before trying again.", {
+    limit: 10,
+    keyGenerator: (req) => `${ipKey(req)}:${emailKey(req)}`,
+  }),
+  limiter("Too many authentication attempts. Please wait 15 minutes before trying again.", {
+    limit: 300,
+    keyGenerator: ipKey,
+  }),
+];
+
+// Guest sign-in codes. Each code also allows only five guesses.
+const codeRequestLimiter = limiter("Too many codes requested. Please wait 15 minutes and try again.", {
+  limit: 6,
+  keyGenerator: emailKey,
+});
+// Sign-up codes go to any address typed in, so one visitor must not be able to
+// email a long list of strangers. Website visitors share one address: see above.
+const signupCodeLimiter = [
+  codeRequestLimiter,
+  limiter("Too many codes requested. Please wait 15 minutes and try again.", {
+    limit: 300,
+    keyGenerator: ipKey,
+  }),
+];
+const codeVerifyLimiter = limiter("Too many attempts. Please wait 15 minutes and try again.", {
+  limit: 20,
+  keyGenerator: emailKey,
+});
+
+// Google sign-in, per verified address.
+const googleLoginLimiter = limiter("Too many sign-in attempts. Please wait 15 minutes and try again.", {
+  limit: 20,
+  keyGenerator: (req) => req.google.email,
+});
+
+// Guesses at the current password from a signed-in device.
+const passwordLimiter = limiter("Too many attempts. Please wait 15 minutes and try again.", {
   limit: 10,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: msg(
-    "Too many authentication attempts. Please wait 15 minutes before trying again."
-  ),
+  keyGenerator: (req) => req.user.userId,
 });
 
-// ─── Tier 3 — Photo upload / heavy compute ────────────────────────────────────
-// Applied to POST /api/admin/upload-photos.
-// The frontend splits large uploads into 30-photo batches, so a single 300-photo
-// session makes ~10 requests. Limit raised to 30/min so fast connections never
-// hit the ceiling mid-session while still blocking scripted floods.
-const uploadLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  limit: 30,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: msg(
-    "Upload rate limit exceeded. Please wait a moment before uploading more photos."
-  ),
+// The web client splits large uploads into 12-photo batches (25 requests for 300 photos).
+const uploadLimiter = limiter("Upload rate limit exceeded. Please wait a moment before uploading more photos.", {
+  windowMs: MINUTE,
+  limit: 60,
+  keyGenerator: (req) => userKey(req) || ipKey(req),
 });
 
-// ─── Tier 4 — Payment order creation ─────────────────────────────────────────
-// Applied to POST /api/billing/create-order.
-// Each call hits the Razorpay API and creates a live order record in MongoDB.
-// Flooding this endpoint would exhaust the Razorpay API quota and could trigger
-// Razorpay's merchant fraud detection. 5 order attempts per minute per IP
-// covers every realistic billing flow while blocking automated abuse.
-const paymentLimiter = rateLimit({
-  windowMs: 60 * 1000,
+// Each call creates a live Razorpay order.
+const paymentLimiter = limiter("Too many payment requests. Please wait before creating another order.", {
+  windowMs: MINUTE,
   limit: 5,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: msg(
-    "Too many payment requests. Please wait before creating another order."
-  ),
+  keyGenerator: (req) => userKey(req) || ipKey(req),
 });
 
-// ─── Tier 5 — Guest registration ─────────────────────────────────────────────
-// Applied to POST /api/guests/register.
-// Each registration: runs ONNX face extraction, uploads a selfie to Cloudinary,
-// writes a DB record, and sends a Resend onboarding email — all billable operations.
-//
-// Limit is 300 / 15 min to accommodate event venues where all guests share the
-// same public IP (NAT / venue Wi-Fi).  A 1000-guest wedding with guests scanning
-// QR codes over 30–45 minutes = ~30 registrations/min sustained from one IP;
-// 300 gives comfortable headroom without allowing automated bulk scripts.
-//
-// The face detection pipeline itself is a natural throttle: a single CPU core
-// can process ~2 selfies/min, so 300 registrations in 15 min from one server
-// is already physically impossible — this limit only blocks truly automated abuse.
-const guestRegistrationLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 300,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: msg(
-    "Too many registration attempts from this network. Please try again in 15 minutes."
-  ),
+// Runs after multer, because the email is only known once the form is parsed.
+const guestRegistrationLimiter = limiter(
+  "Too many registration attempts for this email. Please try again in 15 minutes.",
+  {
+    limit: 10,
+    keyGenerator: (req) => `${String(req.body?.eventId || "").trim()}:${emailKey(req)}`,
+    handler: (req, res, _next, options) => {
+      if (req.file) fs.unlink(req.file.path, () => {});
+      res.status(options.statusCode).json(options.message);
+    },
+  }
+);
+
+// Contact form. The website sends every visitor's enquiry from one address.
+const contactLimiter = [
+  limiter("Too many enquiries submitted. Please wait 15 minutes before trying again.", {
+    limit: 5,
+    keyGenerator: emailKey,
+  }),
+  limiter("Too many enquiries submitted. Please wait 15 minutes before trying again.", {
+    limit: 100,
+    keyGenerator: ipKey,
+  }),
+];
+
+const registrationStatusLimiter = limiter("Too many status checks. Please wait a moment.", {
+  limit: 200,
+  keyGenerator: (req) => req.params.registrationId,
 });
 
 module.exports = {
   globalLimiter,
   authLimiter,
+  codeRequestLimiter,
+  signupCodeLimiter,
+  codeVerifyLimiter,
+  googleLoginLimiter,
+  passwordLimiter,
   uploadLimiter,
   paymentLimiter,
   guestRegistrationLimiter,
+  registrationStatusLimiter,
+  contactLimiter,
 };

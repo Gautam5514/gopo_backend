@@ -5,9 +5,11 @@ const Match = require("../models/Match");
 const DownloadLog = require("../models/DownloadLog");
 const Event = require("../models/Event");
 const Job = require("../models/Job");
-const { assertUploadAllowed, incrementUsage } = require("../services/billingService");
-const { triggerMatchingForEvent } = require("../services/matchService");
+const { reserveUploads, releaseUploads } = require("../services/billingService");
+const { removeFiles } = require("../utils/uploads");
+const { triggerMatchingForEvent, requestMatching } = require("../services/matchService");
 const { enqueuePhotos } = require("../queues/photoQueue");
+const { viewUrl } = require("../services/storageService");
 
 const getOwnedEvents = (adminId) => Event.find({ ownerId: adminId });
 
@@ -18,109 +20,75 @@ const getOwnedEventById = (adminId, eventId) =>
     Event.findOne({ _id: eventId, ownerId: adminId });
 
 exports.uploadPhotos = async (req, res) => {
+    const files = req.files || [];
+    let queued = false;
+    let reserved = null;
+    let photoIds = [];
     try {
-        const { eventId } = req.body;
-        const files = req.files;
+        const eventId = String(req.body.eventId || "").trim();
 
         const event = await getOwnedEventByCode(req.user.userId, eventId);
         if (!event) {
             return res.status(404).json({ error: "Event not found" });
         }
-
-        if (!files || files.length === 0) {
+        if (files.length === 0) {
             return res.status(400).json({ error: "No photos uploaded" });
         }
 
-        const billing = await assertUploadAllowed(req.user.userId, files.length);
+        reserved = await reserveUploads(req.user.userId, files.length);
 
-        // Remove any photos from a previous batch that failed all 3 job
-        // attempts.  Their temp files are gone and they will never gain face
-        // data, so keeping them pollutes the DB and makes matching skip them
-        // forever.  Job documents for these photos are harmless — their next
-        // attempt finds no Photo record and exits cleanly.
-        const { deletedCount: cleanedUp } = await Photo.deleteMany({
+        // Photos that failed every attempt have no image and no faces; drop them
+        // now that the admin is uploading again.
+        await Photo.deleteMany({ eventId, cloudinaryUrl: "upload_failed" });
+
+        // The job runner detects faces, uploads them to storage and then asks for
+        // matching. cloudinaryUrl stays null until it has done so.
+        const photos = files.map(() => new Photo({
+            cloudinaryUrl: null,
+            publicId: null,
             eventId,
-            cloudinaryUrl: "upload_failed",
-        });
-        if (cleanedUp > 0) {
-            console.log(`[Upload] Removed ${cleanedUp} previously-failed photo(s) for event ${eventId}`);
-        }
-
-        // Create Photo records immediately (no face data yet) and queue one
-        // face_detection job per photo. The job runner processes them in the
-        // background: detects faces, uploads to Cloudinary, then triggers
-        // matching once all photos in this event are processed.
-        //
-        // If Photo.create partially fails (MongoDB write error after N inserts),
-        // or if enqueuePhotos fails after all Photo docs are created, we delete
-        // every Photo document that was successfully inserted.  Without this
-        // cleanup those docs stay with cloudinaryUrl=null and block matching for
-        // the entire event indefinitely.
-        let photos = [];
-        try {
-            photos = await Promise.all(
-                files.map(() =>
-                    Photo.create({
-                        cloudinaryUrl: null,
-                        publicId: null,
-                        eventId,
-                        detectedFaces: [],
-                        processed: false,
-                    })
-                )
-            );
-
-            await enqueuePhotos(
-                files.map((file, i) => ({
-                    photoId: photos[i]._id.toString(),
-                    tempPath: file.path,
-                    eventId,
-                }))
-            );
-        } catch (createErr) {
-            if (photos.length > 0) {
-                const ids = photos.map((p) => p._id);
-                Photo.deleteMany({ _id: { $in: ids } }).catch((delErr) =>
-                    console.error("[Upload] Orphan cleanup failed:", delErr.message)
-                );
-            }
-            throw createErr;
-        }
-
-        const updatedUsage = await incrementUsage(
-            req.user.userId,
-            billing.subscription._id,
-            photos.length
-        );
+            detectedFaces: [],
+            processed: false,
+        }));
+        photoIds = photos.map((photo) => photo._id);
+        await Photo.insertMany(photos);
+        await enqueuePhotos(files.map((file, i) => ({
+            photoId: photoIds[i].toString(),
+            tempPath: file.path,
+            eventId,
+        })));
+        queued = true;
 
         return res.status(202).json({
             success: true,
-            message: `${photos.length} photo${photos.length === 1 ? "" : "s"} uploaded. Face detection and matching are running in the background — guests will be emailed automatically when ready.`,
-            uploadedCount: photos.length,
+            message: `${files.length} photo${files.length === 1 ? "" : "s"} uploaded. Face detection and matching are running in the background — guests will be emailed automatically when ready.`,
+            uploadedCount: files.length,
             usage: {
-                usedUploads:
-                    updatedUsage?.usedUploads ??
-                    billing.usage.usedUploads + photos.length,
-                remainingUploads: Math.max(
-                    0,
-                    billing.subscription.uploadLimit -
-                        (updatedUsage?.usedUploads ??
-                            billing.usage.usedUploads + photos.length)
-                ),
+                usedUploads: reserved.usedUploads,
+                remainingUploads: reserved.remainingUploads,
             },
         });
     } catch (error) {
-        console.error("Upload error:", error);
         if (error.statusCode) {
             return res.status(error.statusCode).json({ error: error.message });
         }
+        console.error("Upload error:", error);
         return res.status(500).json({ error: "Photo upload failed. Please try again." });
+    } finally {
+        if (!queued) {
+            removeFiles(files.map((file) => file.path));
+            const undo = [
+                photoIds.length && Photo.deleteMany({ _id: { $in: photoIds } }),
+                reserved && releaseUploads(reserved.subscriptionId, files.length),
+            ].filter(Boolean);
+            await Promise.all(undo).catch((err) => console.error("[Upload] Undo failed:", err.message));
+        }
     }
 };
 
 exports.startMatching = async (req, res) => {
     try {
-        const { eventId } = req.body || {};
+        const eventId = String(req.body.eventId || "").trim();
         if (!eventId) {
             return res.status(400).json({ error: "eventId is required" });
         }
@@ -132,21 +100,22 @@ exports.startMatching = async (req, res) => {
 
         const result = await triggerMatchingForEvent(eventId, {
             requireGuests: true,
-            resetProcessed: true,
         });
 
+        // Emails that failed or have to wait are sent by the background run.
+        if (result.retryAt) await requestMatching(eventId);
         if (result.skipped) {
             return res.status(409).json({
-                error: result.reason === "photos_still_processing"
-                    ? "Photos are still processing. Matching will run automatically when uploads finish."
-                    : "Matching is already running for this event.",
+                error: "Matching is already running for this event.",
                 ...result,
             });
         }
 
         res.json({
             success: true,
-            message: `Matching complete. Found ${result.matchCount} matches. Emails sent to ${result.notifiedGuests} guests.`,
+            message: result.matchCount
+                ? `Matching complete. New matches: ${result.matchCount}.`
+                : "Matching complete. Every match was already found.",
             ...result,
         });
     } catch (error) {
@@ -280,35 +249,23 @@ exports.getDashboardStats = async (req, res) => {
 
 exports.getEvents = async (req, res) => {
     try {
-        const ownerId = new mongoose.Types.ObjectId(req.user.userId);
+        const events = await getOwnedEvents(req.user.userId).sort({ createdAt: -1 }).lean();
+        const codes = events.map((event) => event.code);
 
-        const events = await Event.aggregate([
-            { $match: { ownerId } },
-            { $sort: { createdAt: -1 } },
-            {
-                $lookup: {
-                    from: "guests",
-                    localField: "code",
-                    foreignField: "eventId",
-                    as: "_guests",
-                },
-            },
-            {
-                $lookup: {
-                    from: "photos",
-                    localField: "code",
-                    foreignField: "eventId",
-                    as: "_photos",
-                },
-            },
-            {
-                $addFields: {
-                    guestCount: { $size: "$_guests" },
-                    photoCount: { $size: "$_photos" },
-                },
-            },
-            { $project: { _guests: 0, _photos: 0 } },
-        ]);
+        // Counted inside the index. Joining whole documents instead would read
+        // every face descriptor of every photo.
+        const countByEvent = async (Model) => {
+            const rows = await Model.aggregate([
+                { $match: { eventId: { $in: codes } } },
+                { $group: { _id: "$eventId", count: { $sum: 1 } } },
+            ]);
+            return new Map(rows.map((row) => [row._id, row.count]));
+        };
+        const [guestCounts, photoCounts] = await Promise.all([countByEvent(Guest), countByEvent(Photo)]);
+        for (const event of events) {
+            event.guestCount = guestCounts.get(event.code) || 0;
+            event.photoCount = photoCounts.get(event.code) || 0;
+        }
 
         res.json({ success: true, events });
     } catch (error) {
@@ -319,9 +276,17 @@ exports.getEvents = async (req, res) => {
 
 exports.createEvent = async (req, res) => {
     try {
-        const { name, code } = req.body || {};
+        const name = String(req.body.name || "").trim();
+        const code = String(req.body.code || "").trim();
         if (!name || !code) {
             return res.status(400).json({ error: "Name and code are required" });
+        }
+        if (name.length > 100 || code.length > 64) {
+            return res.status(400).json({ error: "Use at most 100 characters for the name and 64 for the code" });
+        }
+        // The name is emailed to guests, and anyone can create an event.
+        if (/:\/\/|www\./i.test(name)) {
+            return res.status(400).json({ error: "The event name cannot contain a link" });
         }
 
         const existingEvent = await Event.findOne({ code });
@@ -332,6 +297,9 @@ exports.createEvent = async (req, res) => {
         const event = await Event.create({ name, code, ownerId: req.user.userId });
         res.status(201).json({ success: true, event });
     } catch (error) {
+        if (error.code === 11000) {
+            return res.status(400).json({ error: "Event code already exists" });
+        }
         console.error("Create event error:", error);
         res.status(500).json({ error: "Failed to create event." });
     }
@@ -340,13 +308,16 @@ exports.createEvent = async (req, res) => {
 exports.getEventById = async (req, res) => {
     try {
         const { id } = req.params;
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(404).json({ error: "Event not found" });
+        }
         const event = await getOwnedEventById(req.user.userId, id).lean();
         if (!event) {
             return res.status(404).json({ error: "Event not found" });
         }
 
         const guests = await Guest.find({ eventId: event.code })
-            .select("-faceDescriptor -selfiePublicId")
+            .select("-faceDescriptor -selfiePublicId -registrationId")
             .lean();
         const photoCount = await Photo.countDocuments({ eventId: event.code });
         const guestIds = guests.map((g) => g._id);
@@ -377,7 +348,7 @@ exports.getEventById = async (req, res) => {
             success: true,
             event: {
                 ...event,
-                guests,
+                guests: guests.map((g) => ({ ...g, selfieUrl: viewUrl(g.selfieUrl) })),
                 photoCount,
                 matchCount,
                 pendingProcessing,

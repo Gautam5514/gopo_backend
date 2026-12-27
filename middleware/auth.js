@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const User = require("../models/User");
 
 const base64UrlEncode = (value) =>
   Buffer.from(value)
@@ -13,7 +14,7 @@ const base64UrlDecode = (value) => {
   return Buffer.from(padded, "base64").toString("utf8");
 };
 
-const getAuthSecret = () => process.env.AUTH_SECRET || "dev_auth_secret_change_me";
+const getAuthSecret = () => process.env.AUTH_SECRET;
 
 const signToken = (payload, expiresInSeconds = 7 * 24 * 60 * 60) => {
   const now = Math.floor(Date.now() / 1000);
@@ -63,7 +64,16 @@ const verifyToken = (token) => {
   return payload;
 };
 
-const authenticate = (req, res, next) => {
+/** False once the organiser has changed their password since signing in. */
+const isSessionCurrent = async ({ role, userId, iat }) => {
+  if (role !== "admin") return true; // no other role has a password that can be reset
+  const user = await User.findById(userId).select("passwordChangedAt").lean();
+  if (!user) return false;
+  // Tokens carry whole seconds, so compare in seconds.
+  return !user.passwordChangedAt || iat >= Math.floor(user.passwordChangedAt.getTime() / 1000);
+};
+
+const authenticate = async (req, res, next) => {
   try {
     const header = req.headers.authorization || "";
     const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -71,10 +81,19 @@ const authenticate = (req, res, next) => {
       return res.status(401).json({ error: "Authentication required" });
     }
     req.user = verifyToken(token);
-    return next();
   } catch (error) {
     return res.status(401).json({ error: error.message || "Invalid token" });
   }
+
+  try {
+    if (!(await isSessionCurrent(req.user))) {
+      return res.status(401).json({ error: "Your session has ended. Please sign in again." });
+    }
+  } catch (error) {
+    console.error("Session check failed:", error.message);
+    return res.status(503).json({ error: "The service is temporarily unavailable. Please try again." });
+  }
+  return next();
 };
 
 const authorize = (...roles) => (req, res, next) => {

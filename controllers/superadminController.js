@@ -2,6 +2,7 @@ const AdminSubscription = require("../models/AdminSubscription");
 const Payment = require("../models/Payment");
 const User = require("../models/User");
 const { signToken } = require("../middleware/auth");
+const { getStorageUsage } = require("../services/storageUsage");
 const { verifyPassword } = require("../utils/passwordUtils");
 
 const normalizeEmail = (email) => String(email || "").trim().toLowerCase();
@@ -27,7 +28,7 @@ exports.login = async (req, res) => {
     // password takes the same code path as a wrong email — prevents timing
     // enumeration of valid email addresses.
     const emailMatch = email === configuredEmail;
-    const passwordMatch = verifyPassword(password, configuredHash);
+    const passwordMatch = await verifyPassword(password, configuredHash);
 
     if (!emailMatch || !passwordMatch) {
       return res.status(401).json({ error: "Invalid superadmin credentials" });
@@ -135,5 +136,14 @@ exports.getDashboard = async (_req, res) => {
   } catch (error) {
     console.error("Superadmin dashboard error:", error);
     return res.status(500).json({ error: "Failed to load dashboard data." });
+  }
+};
+
+exports.getStorage = async (_req, res) => {
+  try {
+    return res.json(await getStorageUsage());
+  } catch (error) {
+    console.error("Storage usage error:", error.message);
+    return res.status(502).json({ error: "Could not read how much storage is used." });
   }
 };

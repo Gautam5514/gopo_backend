@@ -1,8 +1,12 @@
+const crypto = require("crypto");
 const express = require("express");
 const router = express.Router();
 const multer = require("multer");
 const {
   registerGuest,
+  applyGoogleIdentity,
+  getPublicEvent,
+  getRegistrationStatus,
   getMatches,
   getMyMatches,
   downloadPhoto,
@@ -10,20 +14,24 @@ const {
   deleteMyData,
 } = require("../controllers/guestController");
 const { authenticate, authorize } = require("../middleware/auth");
-const { guestRegistrationLimiter } = require("../middleware/rateLimiter");
+const { plainBody } = require("../middleware/plainBody");
+const { UPLOAD_DIR } = require("../utils/uploads");
+const { guestRegistrationLimiter, registrationStatusLimiter } = require("../middleware/rateLimiter");
 
-// 10 MB cap: large enough for a high-quality selfie; rejects files before any
-// application code runs so an oversized file never enters RAM or face detection.
+// Selfies go straight to disk: a thousand arriving together must not sit in RAM.
 const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, UPLOAD_DIR),
+    filename: (req, file, cb) => cb(null, `gopo-selfie-${crypto.randomUUID()}`),
+  }),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
 });
 
-// Limiter runs before multer so excess requests are rejected without parsing
-// the multipart body or buffering the selfie image into memory.
-router.post("/register", guestRegistrationLimiter, upload.single("selfie"), registerGuest);
+router.post("/register", upload.single("selfie"), plainBody, applyGoogleIdentity, guestRegistrationLimiter, registerGuest);
+router.get("/events/:code", getPublicEvent);
+router.get("/registrations/:registrationId", registrationStatusLimiter, getRegistrationStatus);
 router.get("/matches", authenticate, authorize("admin"), getMatches);
-router.get("/matches/me", authenticate, getMyMatches);
+router.get("/matches/me", authenticate, authorize("user"), getMyMatches);
 router.post("/photos/:photoId/download", authenticate, authorize("user"), downloadPhoto);
 router.get("/photos/download-all", authenticate, authorize("user"), downloadAllPhotosZip);
 

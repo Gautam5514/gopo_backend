@@ -2,93 +2,67 @@
 "use strict";
 
 /**
- * Downloads the InsightFace buffalo_l model pack and extracts the two ONNX
- * files needed for face detection (RetinaFace) and recognition (ArcFace).
+ * Downloads the face models (YuNet, MIT and SFace, Apache-2.0).
+ * URLs are pinned to a commit and every file is checked against its SHA-256,
+ * so a changed or truncated download can never be loaded.
  *
- *   node backend/scripts/downloadModels.js
+ *   npm run download-models
  */
 
-const https    = require("https");
-const http     = require("http");
-const fs       = require("fs");
-const path     = require("path");
-const AdmZip   = require("adm-zip");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { Readable } = require("stream");
+const { pipeline } = require("stream/promises");
 
-const OUT_DIR   = path.join(__dirname, "../models/buffalo_l");
-const ZIP_TMP   = path.join(OUT_DIR, "_buffalo_l.zip");
-const NEEDED    = ["det_10g.onnx", "w600k_r50.onnx"];
-const ZIP_URL   = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip";
+const OUT_DIR = path.join(__dirname, "../models/face");
 
-const alreadyPresent = () => NEEDED.every(f => fs.existsSync(path.join(OUT_DIR, f)));
+const MODELS = [
+    {
+        file: "yunet_2023mar.onnx",
+        url: "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+        sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    },
+    {
+        file: "sface_2021dec.onnx",
+        url: "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+        sha256: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+    },
+];
 
-// Follow HTTP redirects
-const download = (url, dest) =>
-    new Promise((resolve, reject) => {
-        const file = fs.createWriteStream(dest);
-        let receivedBytes = 0;
-        let totalBytes    = 0;
-        let lastPct       = -1;
+const sha256 = async (file) => {
+    const hash = crypto.createHash("sha256");
+    await pipeline(fs.createReadStream(file), hash);
+    return hash.digest("hex");
+};
 
-        const get = (u) => {
-            const mod = u.startsWith("https") ? https : http;
-            mod.get(u, (res) => {
-                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                    return get(res.headers.location); // follow redirect
-                }
-                if (res.statusCode !== 200) {
-                    file.close();
-                    fs.unlinkSync(dest);
-                    return reject(new Error(`HTTP ${res.statusCode} for ${u}`));
-                }
-                totalBytes = parseInt(res.headers["content-length"] || "0", 10);
-                res.on("data", (chunk) => {
-                    receivedBytes += chunk.length;
-                    if (totalBytes > 0) {
-                        const pct = Math.floor((receivedBytes / totalBytes) * 100);
-                        if (pct !== lastPct && pct % 5 === 0) {
-                            process.stdout.write(`\r  Downloading… ${pct}%`);
-                            lastPct = pct;
-                        }
-                    }
-                });
-                res.pipe(file);
-                file.on("finish", () => { file.close(); process.stdout.write("\n"); resolve(); });
-            }).on("error", (err) => { file.close(); fs.unlinkSync(dest); reject(err); });
-        };
-
-        get(url);
-    });
-
-(async () => {
-    fs.mkdirSync(OUT_DIR, { recursive: true });
-
-    if (alreadyPresent()) {
-        console.log("✅ buffalo_l models already present — nothing to download.");
+const fetchModel = async ({ file, url, sha256: expected }) => {
+    const target = path.join(OUT_DIR, file);
+    if (fs.existsSync(target) && (await sha256(target)) === expected) {
+        console.log(`✓ ${file} already present`);
         return;
     }
 
-    console.log("⬇️  Downloading buffalo_l model pack (~180 MB)…");
-    console.log(`   URL: ${ZIP_URL}`);
-    await download(ZIP_URL, ZIP_TMP);
-
-    console.log("📦 Extracting ONNX models…");
-    const zip = new AdmZip(ZIP_TMP);
-    const entries = zip.getEntries();
-
-    for (const entry of entries) {
-        const base = path.basename(entry.entryName);
-        if (NEEDED.includes(base)) {
-            const outPath = path.join(OUT_DIR, base);
-            zip.extractEntryTo(entry, OUT_DIR, false, true);
-            const size = (fs.statSync(outPath).size / 1_048_576).toFixed(1);
-            console.log(`  ✓ ${base}  (${size} MB)`);
-        }
+    console.log(`⬇️  ${file}…`);
+    const temp = `${target}.part`;
+    try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+        await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(temp));
+        const actual = await sha256(temp);
+        if (actual !== expected) throw new Error(`Checksum mismatch for ${file}: got ${actual}`);
+        fs.renameSync(temp, target);
+        console.log(`✓ ${file} (${(fs.statSync(target).size / 1_048_576).toFixed(1)} MB)`);
+    } finally {
+        fs.rmSync(temp, { force: true });
     }
+};
 
-    fs.unlinkSync(ZIP_TMP);
-    console.log("✅ Models ready in backend/models/buffalo_l/");
+(async () => {
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    for (const model of MODELS) await fetchModel(model);
+    console.log("✅ Face models ready");
 })().catch((err) => {
     console.error("❌ Download failed:", err.message);
-    if (fs.existsSync(ZIP_TMP)) fs.unlinkSync(ZIP_TMP);
     process.exit(1);
 });

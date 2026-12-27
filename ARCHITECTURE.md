@@ -12,7 +12,7 @@ At runtime, the system connects these services:
 - Next.js frontend
 - Express API
 - MongoDB
-- Cloudinary
+- Cloudflare R2 for all pictures (Cloudinary only for older ones, until they expire)
 - Razorpay
 - Resend
 - `@vladmandic/face-api` with TensorFlow node runtime
@@ -29,7 +29,7 @@ Next.js frontend
 Express API
   |
   +--> MongoDB
-  +--> Cloudinary
+  +--> Cloudflare R2
   +--> Razorpay
   +--> Resend
   +--> Face recognition models / TensorFlow
@@ -200,7 +200,7 @@ Files:
 
 Responsibilities:
 
-- Delete old event photos from Cloudinary and MongoDB references
+- Delete old event photos from storage and MongoDB references
 - Scrub old guest selfie data
 - Remove stale download logs
 
@@ -213,7 +213,7 @@ Guest scans QR
 -> frontend /register?eventId=EVENT_CODE
 -> POST /api/guests/register
 -> extract face descriptor
--> upload selfie to Cloudinary
+-> upload selfie to storage
 -> store Guest
 -> send onboarding email
 ```
@@ -225,7 +225,7 @@ Admin selects event
 -> uploads event photos
 -> backend checks active billing + remaining quota
 -> detect faces
--> upload images to Cloudinary
+-> upload images to storage
 -> store Photo docs
 -> match against Guest descriptors
 -> create Match docs
@@ -259,7 +259,7 @@ Admin opens billing page
 
 - `Event.code` is the public event key used by guest flows.
 - Admin pages often use event document `_id` for internal routing.
-- Actual media is stored in Cloudinary, not MongoDB.
+- Actual media is stored in Cloudflare R2 (`storageService.js`), not MongoDB. `Photo.cloudinaryUrl` holds the URL; ids that start with `r2:` are in R2, others are older pictures on Cloudinary. The bucket is private: `storageService.viewUrl` signs a link for each picture given out, valid for two to three days. Links to organiser avatars and in emails last a week. `storageUsage.js` warns the superadmin from 9 GB; 10 GB are free.
 - MongoDB stores references, descriptors, matches, analytics, and billing state.
 - Matching depends on face model weights under `backend/weights/`.
 
@@ -279,3 +279,29 @@ Admin opens billing page
 3. Add explicit validation for all API inputs.
 4. Add event lifecycle states such as `draft`, `active`, `matching`, `delivery_live`, `archived`.
 5. Add observability for upload jobs, email failures, and matching metrics.
+
+## Face matching (December 2026)
+
+Files: `services/faceEngine.js` (models), `faceWorker.js` (child process), `faceService.js` (calls to it), `faceMatcher.js` (who is in which photo), `matchService.js` (database and emails).
+
+1. **Event photo**: read at up to 3840 px, faces found in the whole image and in overlapping tiles, one 128-number descriptor per face.
+2. **Selfie**: turned or very close selfies are handled. Only extreme cases are refused, with a reason the guest sees (`utils/selfieAdvice.js`).
+3. **Matching** always covers the whole event. Clear matches are added to the guest's profile, and doubtful faces are judged against that profile. A re-run also withdraws matches that no longer hold.
+4. **Emails**: sent when uploads are finished or after 30 minutes. `Match.notifiedAt` records who was told, so a failure is retried.
+
+Measured on 1,944 LFW photos: 200 guests, 844 photos of them, 900 photos of strangers, about 5 in 6 of the photos made small, blurred, dark or badly compressed on purpose.
+
+| | Photos found | Wrong deliveries | Memory for a photo |
+|---|---|---|---|
+| AuraFace v1 (used for a while in December) | 93.2 % | 5 | 549 MB on a Mac |
+| **SFace (now)** | **95.3 %** | **2 (0.25 %)** | 137 MB on Linux |
+
+InsightFace buffalo_s was more accurate still (96.6 % found, 3 wrong, from the selfie alone), but its weights may not be used commercially without a paid licence.
+
+**Memory**: the server has 512 MB. In a Linux container with that limit, 8 photos of 24 megapixels and 8 registrations at once peaked at 383 MB for the API and the face process together. Without the memory settings in `faceService.js` (`MALLOC_*`, `--expose-gc`) and `faceEngine.js` it ran out. With 1 CPU a photo takes about 4 s, with half a CPU about 8 s.
+
+**Trying it out**: `npm run test-faces -- <folder>` prints the similarities between the people in your photos and the peak memory.
+
+LFW is mostly press photos of Western public figures, so real events will differ. Check a real event before changing the values in `faceMatcher.js`. `FACE_MATCH_THRESHOLD` overrides the selfie-only threshold: higher means fewer wrong photos and more missed ones.
+
+Changing the models, the alignment or the detector requires a new `FACE_MODEL` in `faceService.js`, new values in `faceMatcher.js`, then `npm run reembed-faces -- --apply`. Run that on your own computer: it loads the models a second time, which the server has no memory for.

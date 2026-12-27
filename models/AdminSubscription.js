@@ -6,7 +6,6 @@ const adminSubscriptionSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      index: true,
     },
     planId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -59,5 +58,9 @@ const adminSubscriptionSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Current plan lookup: an admin's latest active or pending subscription. Also
+// serves lookups by adminId alone.
+adminSubscriptionSchema.index({ adminId: 1, status: 1, createdAt: -1 });
 
 module.exports = mongoose.model("AdminSubscription", adminSubscriptionSchema);

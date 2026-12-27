@@ -3,7 +3,6 @@ const mongoose = require("mongoose");
 const downloadLogSchema = new mongoose.Schema({
   eventId: {
     type: String,
-    index: true,
   },
   photoId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -21,5 +20,12 @@ const downloadLogSchema = new mongoose.Schema({
     index: true,
   },
 });
+
+// Download stats per event: today's count and the 7-day trend. Also serves
+// lookups by eventId alone.
+downloadLogSchema.index({ eventId: 1, downloadedAt: 1 });
+// Distinct photos downloaded, and distinct guests who downloaded, per event.
+downloadLogSchema.index({ eventId: 1, photoId: 1 });
+downloadLogSchema.index({ eventId: 1, guestId: 1 });
 
 module.exports = mongoose.model("DownloadLog", downloadLogSchema);

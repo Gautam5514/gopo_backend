@@ -10,15 +10,17 @@ const matchSchema = new mongoose.Schema({
         ref: "Guest",
     },
     confidence: Number,
+    // null until the guest has been emailed about it. Matches older than this field lack it.
+    notifiedAt: Date,
     createdAt: {
         type: Date,
         default: Date.now,
     },
 });
 
-// guestId index: gallery page loads ("find all matches for this guest") go from
-// O(n) full scan to O(log n). Most-used read path in the whole app.
-matchSchema.index({ guestId: 1 });
+// Gallery page loads: "all matches for this guest, newest first". Most-used read
+// path in the whole app. Also serves lookups by guestId alone.
+matchSchema.index({ guestId: 1, createdAt: -1 });
 
 // Compound unique index prevents the matching pipeline from creating duplicate
 // (photo, guest) pairs if runMatchingForEvent is called more than once.

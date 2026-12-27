@@ -10,12 +10,14 @@ const eventSchema = new mongoose.Schema({
   ownerId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "User",
-    index: true,
   },
   createdAt: {
     type: Date,
     default: Date.now,
   },
 });
+
+// An admin's events, newest first. Also serves lookups by ownerId alone.
+eventSchema.index({ ownerId: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Event", eventSchema);
