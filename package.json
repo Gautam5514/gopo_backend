@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
+    "postinstall": "node scripts/downloadModels.js",
     "download-models": "node scripts/downloadModels.js",
     "reembed-faces": "node scripts/reembedFaces.js",
     "check-r2": "node scripts/checkR2.js",
