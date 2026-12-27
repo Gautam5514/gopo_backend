@@ -8,6 +8,7 @@ const Job = require("../models/Job");
 const { assertUploadAllowed, incrementUsage } = require("../services/billingService");
 const { triggerMatchingForEvent } = require("../services/matchService");
 const { enqueuePhotos } = require("../queues/photoQueue");
+const { viewUrl } = require("../services/storageService");
 
 const getOwnedEvents = (adminId) => Event.find({ ownerId: adminId });
 
@@ -377,7 +378,7 @@ exports.getEventById = async (req, res) => {
             success: true,
             event: {
                 ...event,
-                guests,
+                guests: guests.map((g) => ({ ...g, selfieUrl: viewUrl(g.selfieUrl) })),
                 photoCount,
                 matchCount,
                 pendingProcessing,

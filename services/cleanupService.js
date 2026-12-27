@@ -3,7 +3,7 @@ const Photo = require("../models/Photo");
 const Match = require("../models/Match");
 const DownloadLog = require("../models/DownloadLog");
 const Job = require("../models/Job");
-const cloudinaryService = require("./cloudinaryService");
+const storageService = require("./storageService");
 
 // 30 days gives real events (weddings, conferences) enough time to upload
 // photos, run matching, and let guests download before cleanup begins.
@@ -21,12 +21,12 @@ let cleanupRunning = false;
 
 const getCutoffDate = () => new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
 
-const safeDeleteCloudinaryByPublicId = async (publicId) => {
+const safeDeleteImage = async (publicId) => {
   if (!publicId) return;
   try {
-    await cloudinaryService.deleteImage(publicId);
+    await storageService.deleteImage(publicId);
   } catch (error) {
-    console.error(`Cleanup cloudinary delete failed for ${publicId}:`, error.message);
+    console.error(`Cleanup image delete failed for ${publicId}:`, error.message);
   }
 };
 
@@ -43,8 +43,8 @@ const runCleanup = async () => {
   const oldPhotos = await Photo.find({ createdAt: { $lt: cutoff } }).select("_id publicId cloudinaryUrl");
   if (oldPhotos.length) {
     for (const photo of oldPhotos) {
-      const derivedPublicId = photo.publicId || cloudinaryService.extractPublicIdFromUrl(photo.cloudinaryUrl);
-      await safeDeleteCloudinaryByPublicId(derivedPublicId);
+      const derivedPublicId = storageService.idOf(photo.publicId, photo.cloudinaryUrl);
+      await safeDeleteImage(derivedPublicId);
     }
     const oldPhotoIds = oldPhotos.map((p) => p._id);
     await Match.deleteMany({ photoId: { $in: oldPhotoIds } });
@@ -55,8 +55,8 @@ const runCleanup = async () => {
   // 2) Delete guest selfie images and descriptors older than cutoff
   const oldGuests = await Guest.find({ createdAt: { $lt: cutoff } }).select("_id selfiePublicId selfieUrl");
   for (const guest of oldGuests) {
-    const derivedPublicId = guest.selfiePublicId || cloudinaryService.extractPublicIdFromUrl(guest.selfieUrl);
-    await safeDeleteCloudinaryByPublicId(derivedPublicId);
+    const derivedPublicId = storageService.idOf(guest.selfiePublicId, guest.selfieUrl);
+    await safeDeleteImage(derivedPublicId);
   }
   if (oldGuests.length) {
     await Guest.updateMany(

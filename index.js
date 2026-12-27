@@ -14,6 +14,7 @@ const { syncDefaultPlans } = require("./services/billingService");
 const { validateEmailConfiguration } = require("./services/emailService");
 const { globalLimiter } = require("./middleware/rateLimiter");
 const { startJobRunner, stopJobRunner } = require("./workers/jobRunner");
+const { checkStorage } = require("./services/storageService");
 
 
 
@@ -136,6 +137,8 @@ const startServer = async () => {
     } else {
       console.warn(`⚠️ Email configuration issue: ${emailConfig.message}`);
     }
+
+    checkStorage();
 
     if (mongoose.connection.readyState === 1) {
       startCleanupScheduler();

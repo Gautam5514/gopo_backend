@@ -1,6 +1,7 @@
 const Guest = require("../models/Guest");
 const Event = require("../models/Event");
-const cloudinaryService = require("../services/cloudinaryService");
+const sharp = require("sharp");
+const storageService = require("../services/storageService");
 const faceService = require("../services/faceService");
 const emailService = require("../services/emailService");
 const { triggerMatchingForEvent } = require("../services/matchService");
@@ -101,11 +102,14 @@ exports.registerGuest = async (req, res) => {
       });
     }
 
-    // ── Upload new selfie to Cloudinary ─────────────────────────────────────
-    const uploadResult = await cloudinaryService.uploadImage(
-      selfieFile.buffer,
-      "event_selfies"
-    );
+    // ── Store the new selfie as an upright JPEG, whatever the phone sent ────
+    // Re-encoding also drops the location a camera may have saved in the file.
+    const selfieJpeg = await sharp(selfieFile.buffer)
+      .rotate()
+      .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 88 })
+      .toBuffer();
+    const uploadResult = await storageService.uploadImage(selfieJpeg, "event_selfies");
 
     // ── Atomic upsert — handles both fresh registration and re-registration ─
     //
@@ -137,7 +141,7 @@ exports.registerGuest = async (req, res) => {
       // Delete the old selfie image from Cloudinary (fire-and-forget — a
       // failure here is non-critical and must not fail the registration).
       if (beforeDoc.selfiePublicId) {
-        cloudinaryService.deleteImage(beforeDoc.selfiePublicId).catch((err) =>
+        storageService.deleteImage(beforeDoc.selfiePublicId).catch((err) =>
           console.error("Old selfie cleanup failed:", err.message)
         );
       }
@@ -210,7 +214,7 @@ exports.getMatches = async (req, res) => {
         .filter((m) => m.photoId?.cloudinaryUrl)
         .map((m) => ({
           id:         m.photoId._id,
-          url:        m.photoId.cloudinaryUrl,
+          url:        storageService.viewUrl(m.photoId.cloudinaryUrl),
           confidence: m.confidence,
         })),
     });
@@ -236,8 +240,8 @@ exports.getMyMatches = async (req, res) => {
     const guestIds  = guests.map((g) => g._id);
     const guestName = guests[0].name;
     // Use the most recent registration's selfie as the profile photo.
-    // selfieUrl is a Cloudinary URL set at registration time.
-    const selfieUrl = guests[0].selfieUrl || null;
+    // selfieUrl is set at registration time.
+    const selfieUrl = storageService.viewUrl(guests[0].selfieUrl) || null;
 
     // Fetch every match across all events this person attended
     const matches = await Match.find({ guestId: { $in: guestIds } })
@@ -282,7 +286,7 @@ exports.getMyMatches = async (req, res) => {
       }
       groups.get(eid).photos.push({
         id:         match.photoId._id,
-        url:        match.photoId.cloudinaryUrl,
+        url:        storageService.viewUrl(match.photoId.cloudinaryUrl),
         confidence: match.confidence,
       });
     }
@@ -327,7 +331,7 @@ exports.downloadPhoto = async (req, res) => {
 
     return res.json({
       success: true,
-      url: matched.photoId.cloudinaryUrl,
+      url: storageService.viewUrl(matched.photoId.cloudinaryUrl),
     });
   } catch (error) {
     console.error("Download photo error:", error);
@@ -408,7 +412,7 @@ exports.downloadAllPhotosZip = async (req, res) => {
       const batch = uniquePhotos.slice(i, i + FETCH_CONCURRENCY);
       await Promise.all(
         batch.map(async (photo, batchIdx) => {
-          const buffer    = await fetchWithTimeout(photo.cloudinaryUrl);
+          const buffer    = await fetchWithTimeout(storageService.viewUrl(photo.cloudinaryUrl));
           const extension = getFileExtension(photo.cloudinaryUrl);
           zip.addFile(`event-photo-${i + batchIdx + 1}.${extension}`, buffer);
         })
@@ -480,9 +484,9 @@ exports.deleteMyData = async (req, res) => {
       guests
         .filter((g) => g.selfiePublicId)
         .map((g) =>
-          cloudinaryService.deleteImage(g.selfiePublicId).catch((err) => {
+          storageService.deleteImage(g.selfiePublicId).catch((err) => {
             console.error(
-              `Cloudinary deletion failed for selfiePublicId ${g.selfiePublicId}:`,
+              `Selfie deletion failed for selfiePublicId ${g.selfiePublicId}:`,
               err.message
             );
           })

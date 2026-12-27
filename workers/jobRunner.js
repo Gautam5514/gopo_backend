@@ -3,7 +3,7 @@ const Job = require("../models/Job");
 const Photo = require("../models/Photo");
 const sharp = require("sharp");
 const faceService = require("../services/faceService");
-const cloudinaryService = require("../services/cloudinaryService");
+const storageService = require("../services/storageService");
 const { triggerMatchingForEvent } = require("../services/matchService");
 
 // Default to 3 so Cloudinary uploads and disk reads overlap while ONNX
@@ -127,8 +127,8 @@ const processJob = async (job) => {
     const detectedFaces = await faceService.detectAllFaces(resized);
     console.log(`[Worker] Face detection done in ${Date.now() - t0}ms — ${detectedFaces.length} face(s) — photo ${photoId}`);
 
-    const uploadResult = await cloudinaryService.uploadImage(resized, "event_photos");
-    console.log(`[Worker] Cloudinary upload done in ${Date.now() - t0}ms — photo ${photoId}`);
+    const uploadResult = await storageService.uploadImage(resized, "event_photos");
+    console.log(`[Worker] Upload done in ${Date.now() - t0}ms — photo ${photoId}`);
 
     await Photo.findByIdAndUpdate(photoId, {
         cloudinaryUrl: uploadResult.secure_url,
